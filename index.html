@@ -1015,7 +1015,9 @@ body.printMode #printEngine{
 <select id="units"><option>PSI</option><option>inH2O</option><option>inHg</option><option>kPa</option><option>bar</option><option>°F</option><option>°C</option><option>%</option><option>GPM</option><option>SCFM</option><option>LPM</option><option>Other</option></select>
 <input id="lrv" value="0" placeholder="LRV">
 <input id="urv" value="100" placeholder="URV">
-<input id="tol" value="1" placeholder="Tolerance %">
+<input id="tol" value="1" placeholder="Tolerance amount" inputmode="decimal">
+<label for="tolUnit">Tolerance unit (select per approved procedure)</label>
+<select id="tolUnit"><option value="">Select tolerance unit</option><option value="percent">% of 4–20 mA span</option><option value="ma">mA</option></select>
 <button class="btn" onclick="buildSheet()">Generate Sheet</button>
 <button class="btn" onclick="copyFound()">Copy As Found → As Left</button>
 <div id="sheet"></div>
@@ -1030,7 +1032,8 @@ body.printMode #printEngine{
 <div id="reportOut" class="result"></div>
 </div>
 <div class="card" id="savedBox">
-<h2>Saved Reports</h2>
+<h2>Saved Reports (Beta)</h2>
+<p class="small">Beta saves are separate from the live report list. Saving stores the form and readings; review the checklist again after loading.</p>
 <div id="savedReports"></div>
 </div></div>
 
@@ -1252,7 +1255,9 @@ function expEU(p){return num('lrv')+(num('urv')-num('lrv'))*p/100;}
 function expMA(p){return 4+16*p/100;}
 function buildSheet(data){var h='<table><tr><th>%</th><th>Expected '+val('units')+'</th><th>Expected mA</th><th>As Found mA</th><th>As Left mA</th></tr>';var ps=pts();for(var i=0;i<ps.length;i++){var p=ps[i];var af=data&&data.af?data.af[p]||'':'';var al=data&&data.al?data.al[p]||'':'';h+='<tr><td>'+p+'%</td><td>'+fmt(expEU(p))+'</td><td>'+fmt(expMA(p))+'</td><td><input id="af'+p+'" value="'+af+'"></td><td><input id="al'+p+'" value="'+al+'"></td></tr>';}h+='</table>';document.getElementById('sheet').innerHTML=h;}
 function copyFound(){var ps=pts();for(var i=0;i<ps.length;i++){var p=ps[i];document.getElementById('al'+p).value=document.getElementById('af'+p).value;}}
-function collect(){var d={id:Date.now().toString(),savedAt:new Date().toLocaleString(),tag:val('tag'),tech:val('tech'),inst:val('inst'),units:val('units'),lrv:val('lrv'),urv:val('urv'),tol:val('tol'),notes:val('notes'),af:{},al:{}};var ps=pts();for(var i=0;i<ps.length;i++){var p=ps[i];d.af[p]=document.getElementById('af'+p)?document.getElementById('af'+p).value:'';d.al[p]=document.getElementById('al'+p)?document.getElementById('al'+p).value:'';}return d;}
+var reportFieldIds=['workOrder','company','plant','instDescription','manufacturer','model','serial','calibrator','reportMode','tolUnit'];
+var reportCheckIds=['descNA','mfgNA','modelNA','serialNA','calNA'];
+function collect(){var d={id:Date.now().toString(),savedAt:new Date().toLocaleString(),tag:val('tag'),tech:val('tech'),inst:val('inst'),units:val('units'),lrv:val('lrv'),urv:val('urv'),tol:val('tol'),notes:val('notes'),af:{},al:{}};reportFieldIds.forEach(function(id){d[id]=val(id);});reportCheckIds.forEach(function(id){d[id]=!!document.getElementById(id).checked;});var ps=pts();for(var i=0;i<ps.length;i++){var p=ps[i];d.af[p]=document.getElementById('af'+p)?document.getElementById('af'+p).value:'';d.al[p]=document.getElementById('al'+p)?document.getElementById('al'+p).value:'';}return d;}
 
 
 
@@ -1353,49 +1358,83 @@ function buildQAChecklist(d){
  return html;
 }
 
+function reportNumeric(raw){
+ var str=String(raw == null?'':raw).trim();
+ return str && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(str) && Number.isFinite(Number(str)) ? Number(str) : null;
+}
+function reportEvaluation(d,ps){
+ var t=reportNumeric(d.tol), l=reportNumeric(d.lrv), u=reportNumeric(d.urv);
+ var validTol=t!==null && t>=0 && (d.tolUnit==='percent'||d.tolUnit==='ma');
+ var tol=validTol?(d.tolUnit==='percent'?t*0.16:t):null;
+ var validRange=l!==null && u!==null && l!==u && Number.isFinite(u-l);
+ var valid=validTol && Number.isFinite(tol) && validRange;
+ function series(values){
+  var count=0, invalid=false, fail=false, max=null;
+  var points=ps.map(function(p){
+   var raw=String(values[p] == null?'':values[p]).trim(), n=reportNumeric(raw), expected=expMA(p);
+   if(raw==='')return {status:'N/A',error:null};
+   count++;
+   if(n===null||!valid){invalid=true;return {status:'INVALID',error:null};}
+   var error=n-expected, ae=Math.abs(error);
+   if(!Number.isFinite(ae)){invalid=true;return {status:'INVALID',error:null};}
+   // Guard only against roundoff at the inclusive boundary.
+   var allowance=Number.EPSILON*4*Math.max(1,Math.abs(n),Math.abs(expected),tol);
+   var outside=ae>tol && ae-tol>allowance;
+   if(outside)fail=true;
+   max=max===null?ae:Math.max(max,ae);
+   return {status:outside?'FAIL':'PASS',error:error};
+  });
+  var status=invalid?'INVALID':fail?'FAIL':count===0?'NOT TESTED':count!==ps.length?'INCOMPLETE':'PASS';
+  return {count:count,status:status,max:max,points:points};
+ }
+ var af=series(d.af), al=series(d.al);
+ var overall=!valid?'INVALID':
+  af.status==='INVALID'||al.status==='INVALID'?'INVALID':
+  af.status==='FAIL'||al.status==='FAIL'?'FAIL':
+  af.count===0&&al.count===0?'NOT TESTED':
+  af.status==='INCOMPLETE'||al.status==='INCOMPLETE'?'INCOMPLETE':
+  af.count===0||al.count===0?'ONE SET TESTED':'PASS';
+ var max=af.max===null?al.max:al.max===null?af.max:Math.max(af.max,al.max);
+ return {af:af,al:al,overall:overall,max:max,tol:tol,validTol:validTol,validRange:validRange};
+}
+function reportQAState(){
+ var state={};
+ document.querySelectorAll('#reportOut .qaBox, #reportOut .qaComment').forEach(function(el){state[el.id]=el.type==='checkbox'?el.checked:el.value;});
+ return state;
+}
+function restoreReportQA(state){
+ Object.keys(state||{}).forEach(function(id){
+  var el=document.getElementById(id);
+  if(!el)return;
+  if(el.type==='checkbox')el.checked=state[id]===true;else el.value=String(state[id]||'');
+ });
+}
+function reportQAIdentity(d){
+ return JSON.stringify([d.workOrder,d.company,d.plant,d.tag,d.tech,d.inst]);
+}
+function reportQASignature(d){
+ return JSON.stringify([reportQAIdentity(d),d.lrv,d.urv,d.units,d.tol,d.tolUnit,d.af,d.al,d.reportMode,d.notes,d.instDescription,d.manufacturer,d.model,d.serial,d.calibrator,d.descNA,d.mfgNA,d.modelNA,d.serialNA,d.calNA]);
+}
+var lastReportQAIdentity=null,lastReportQASignature=null;
 function generateReport(){
  var d=collect();
  var ps=pts();
  var mode=document.getElementById('reportMode') ? document.getElementById('reportMode').value : 'Calibration Only';
 
- var overall='PASS';
- var maxError=0;
- var tol=parseFloat(d.tol);
- var lrv=parseFloat(d.lrv);
- var urv=parseFloat(d.urv);
- var unit=d.units;
- var rows='';
-
+ var previousQA=reportQAState(), identity=reportQAIdentity(d), signature=reportQASignature(d);
+ if(identity!==lastReportQAIdentity)previousQA={};
+ else if(signature!==lastReportQASignature){previousQA.qa8Done=false;previousQA.qa10Done=false;previousQA.qa11Done=false;previousQA.qa12Done=false;}
+ var result=reportEvaluation(d,ps), overall=result.overall;
+ var maxLabel=result.max===null?'N/A':fmt(result.max)+' mA';
+ var toleranceLabel=result.validTol?'+/- '+d.tol+(d.tolUnit==='percent'?'% of span ('+fmt(result.tol)+' mA)':' mA'):'Not confirmed';
+ var lrv=reportNumeric(d.lrv), urv=reportNumeric(d.urv), unit=d.units, rows='';
+ function pointStatus(status){
+  return status==='PASS'?'<td class="passCell">PASS</td>':status==='FAIL'?'<td class="failCell">FAIL</td>':'<td>'+status+'</td>';
+ }
  for(var i=0;i<ps.length;i++){
-  var p=ps[i];
-  var expectedEU=lrv+((urv-lrv)*(p/100));
-  var expectedMA=expMA(p);
-  var afText=d.af[p];
-  var alText=d.al[p];
-  var af=parseFloat(afText);
-  var al=parseFloat(alText);
-  var afErr=0;
-  var alErr=0;
-  var afStatus='N/A';
-  var alStatus='N/A';
-
-  if(afText !== ''){
-   afErr=af-expectedMA;
-   afStatus=Math.abs(afErr)<=tol ? 'PASS' : 'FAIL';
-   if(afStatus==='FAIL'){overall='FAIL';}
-   if(Math.abs(afErr)>maxError){maxError=Math.abs(afErr);}
-  }
-  if(alText !== ''){
-   alErr=al-expectedMA;
-   alStatus=Math.abs(alErr)<=tol ? 'PASS' : 'FAIL';
-   if(alStatus==='FAIL'){overall='FAIL';}
-   if(Math.abs(alErr)>maxError){maxError=Math.abs(alErr);}
-  }
-
-  rows+='<tr><td>'+p+'%</td><td>'+fmt(expectedEU)+' '+unit+'</td><td>'+fmt(expectedMA)+' mA</td><td>'+(afText || '-')+'</td><td>'+(alText || '-')+'</td><td>'+(afText===''?'N/A':fmt(afErr))+'</td><td>'+(alText===''?'N/A':fmt(alErr))+'</td>';
-  rows+=(afStatus==='PASS')?'<td class="passCell">PASS</td>':(afStatus==='FAIL'?'<td class="failCell">FAIL</td>':'<td>N/A</td>');
-  rows+=(alStatus==='PASS')?'<td class="passCell">PASS</td>':(alStatus==='FAIL'?'<td class="failCell">FAIL</td>':'<td>N/A</td>');
-  rows+='</tr>';
+  var p=ps[i], af=result.af.points[i], al=result.al.points[i];
+  var expectedEU=result.validRange?lrv+(urv-lrv)*p/100:NaN;
+  rows+='<tr><td>'+p+'%</td><td>'+fmt(expectedEU)+' '+unit+'</td><td>'+fmt(expMA(p))+' mA</td><td>'+valveEscape(d.af[p]||'-')+'</td><td>'+valveEscape(d.al[p]||'-')+'</td><td>'+(af.error===null?'N/A':fmt(af.error))+'</td><td>'+(al.error===null?'N/A':fmt(al.error))+'</td>'+pointStatus(af.status)+pointStatus(al.status)+'</tr>';
  }
 
  var htmlReport='';
@@ -1411,11 +1450,14 @@ function generateReport(){
   htmlReport+='<div class="reportItem"><div class="reportLabel">Instrument Tag</div><div class="reportValue">'+(d.tag || '-')+'</div></div>';
   htmlReport+='<div class="reportItem"><div class="reportLabel">Instrument Type</div><div class="reportValue">'+(d.inst || '-')+'</div></div>';
   htmlReport+='<div class="reportItem"><div class="reportLabel">Range</div><div class="reportValue">'+d.lrv+' to '+d.urv+' '+d.units+'</div></div>';
-  htmlReport+='<div class="reportItem"><div class="reportLabel">Tolerance</div><div class="reportValue">+/- '+d.tol+' mA</div></div>';
+  htmlReport+='<div class="reportItem"><div class="reportLabel">Tolerance</div><div class="reportValue">'+toleranceLabel+'</div></div>';
   htmlReport+='<div class="reportItem"><div class="reportLabel">Overall Status</div><div class="reportValue">'+overall+'</div></div>';
+  htmlReport+='<div class="reportItem"><div class="reportLabel">As Found</div><div class="reportValue">'+result.af.status+' ('+result.af.count+'/'+ps.length+')</div></div>';
+  htmlReport+='<div class="reportItem"><div class="reportLabel">As Left</div><div class="reportValue">'+result.al.status+' ('+result.al.count+'/'+ps.length+')</div></div>';
   htmlReport+='</div>';
+  htmlReport+='<p>Verify all required reading sets and tolerance against the approved procedure. An untested set does not establish calibration.</p>';
   htmlReport+='<table class="reportTable"><tr><th>Point</th><th>Expected '+unit+'</th><th>Expected mA</th><th>As Found mA</th><th>As Left mA</th><th>AF Error</th><th>AL Error</th><th>AF Status</th><th>AL Status</th></tr>'+rows+'</table>';
-  htmlReport+='<div style="margin-top:18px;color:white;"><b>Max Error:</b> '+fmt(maxError)+' mA</div>';
+  htmlReport+='<div style="margin-top:18px;color:white;"><b>Max Error:</b> '+maxLabel+'</div>';
   htmlReport+='<div style="margin-top:18px;color:white;"><b>Notes:</b><br>'+(d.notes || 'None')+'</div>';
   htmlReport+='<div class="signatureRow"><div class="signatureBox">Technician Signature</div><div class="signatureBox">Supervisor Signature</div></div>';htmlReport+='<div style="margin-top:18px;text-align:center;color:#93c5fd;font-weight:700;">Generated by Yackel Instrument Toolkit</div>';
   htmlReport+='</div>';
@@ -1425,16 +1467,19 @@ function generateReport(){
 
  var statusBox=document.getElementById('reportStatus');
  if(statusBox){
-  statusBox.innerHTML='<h2 style="margin:0;">'+overall+'</h2><div>Max Error: '+fmt(maxError)+' mA</div><div>'+mode+'</div>';
-  statusBox.style.background=(overall==='PASS') ? '#14532d' : '#7f1d1d';
+  statusBox.innerHTML=mode==='Installation / Maintenance Checklist'?'<div>Checklist only — calibration not evaluated</div>':'<h2 style="margin:0;">'+overall+'</h2><div>As Found: '+result.af.status+' | As Left: '+result.al.status+'</div><div>Max Error: '+maxLabel+'</div><div>'+mode+'</div>';
+  statusBox.style.background=mode==='Installation / Maintenance Checklist'?'#334155':(overall==='PASS'?'#14532d':'#7f1d1d');
   statusBox.style.color='white';
  }
 
  document.getElementById('reportOut').innerHTML=htmlReport;
+ restoreReportQA(previousQA);
+ lastReportQAIdentity=identity;
+ lastReportQASignature=signature;
 }
 
-function getSaved(){try{return JSON.parse(localStorage.getItem('yit_reports')||'[]');}catch(e){return [];}}
-function setSaved(x){localStorage.setItem('yit_reports',JSON.stringify(x));}
+function getSaved(){try{return JSON.parse(localStorage.getItem('yit_beta_reports_v1')||'[]');}catch(e){return [];}}
+function setSaved(x){localStorage.setItem('yit_beta_reports_v1',JSON.stringify(x));}
 function saveReport(){var d=collect();var list=getSaved();list.unshift(d);setSaved(list);renderSaved();alert('Saved locally.');}
 
 function deleteSavedReport(index){
@@ -1449,8 +1494,23 @@ function deleteSavedReport(index){
  }
 }
 
-function renderSaved(){var list=getSaved();var box=document.getElementById('savedReports');if(list.length===0){box.innerHTML='<p>No saved reports.</p>';return;}var h='';for(var i=0;i<list.length;i++){var r=list[i];h+='<div class="saved"><b>'+(r.tag||'No Tag')+'</b><br>'+r.inst+'<br>'+r.savedAt+'<br><button class="btn blue" onclick="loadSaved(\''+r.id+'\')">Load</button><button class="deleteBtn" onclick="deleteSavedReport('+i+')">Delete</button></div>';}box.innerHTML=h;}
-function loadSaved(id){var list=getSaved();for(var i=0;i<list.length;i++){if(list[i].id===id){var r=list[i];tag.value=r.tag;tech.value=r.tech;inst.value=r.inst;units.value=r.units;lrv.value=r.lrv;urv.value=r.urv;tol.value=r.tol;notes.value=r.notes;buildSheet(r);generateReport();}}}
+function renderSaved(){var list=getSaved();var box=document.getElementById('savedReports');if(list.length===0){box.innerHTML='<p>No reports saved in this beta workspace. Previously saved shared reports are not imported or changed.</p>';return;}var h='';for(var i=0;i<list.length;i++){var r=list[i];h+='<div class="saved"><b>'+(r.tag||'No Tag')+'</b><br>'+r.inst+'<br>'+r.savedAt+'<br><button class="btn blue" onclick="loadSaved(\''+r.id+'\')">Load</button><button class="deleteBtn" onclick="deleteSavedReport('+i+')">Delete</button></div>';}box.innerHTML=h;}
+function loadSaved(id){
+ var list=getSaved();
+ for(var i=0;i<list.length;i++){
+  if(list[i].id!==id)continue;
+  var r=list[i];
+  ['tag','tech','inst','units','lrv','urv','tol','notes'].concat(reportFieldIds).forEach(function(key){
+   var el=document.getElementById(key);
+   el.value=r[key]==null?(key==='reportMode'?'Calibration Only':''):r[key];
+  });
+  reportCheckIds.forEach(function(key){document.getElementById(key).checked=r[key]===true;});
+  document.getElementById('reportOut').innerHTML='';
+  lastReportQAIdentity=null;lastReportQASignature=null;
+  buildSheet(r);generateReport();
+  return;
+ }
+}
 
 
 
@@ -1627,11 +1687,8 @@ function preparePrintClone(clone){
 }
 
 function printProfessionalReport(){
+ generateReport();
  var report=document.getElementById('reportOut');
- if(!report || report.innerHTML.trim()===''){
-  generateReport();
-  report=document.getElementById('reportOut');
- }
 
  var engine=document.getElementById('printEngine');
  if(!engine || !report){
