@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   smoke:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
@@ -15,7 +15,7 @@ jobs:
       - name: Install browser and test runtime
         run: |
           npm install --no-save --ignore-scripts playwright@1.51.1
-          npx playwright install --with-deps chromium
+          npx playwright install chromium
       - name: Validate report and PDF using fictional readings
         run: |
           python3 -m http.server 8765 --bind 127.0.0.1 >/tmp/yit-http.log 2>&1 &
