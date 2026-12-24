@@ -1,0 +1,81 @@
+name: Isolated calibration browser check
+on:
+  push:
+    branches: [scout/calibration-browser-test]
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install browser and test runtime
+        run: |
+          npm install --no-save --ignore-scripts playwright@1.51.1
+          npx playwright install --with-deps chromium
+      - name: Validate report and PDF using fictional readings
+        run: |
+          python3 -m http.server 8765 --bind 127.0.0.1 >/tmp/yit-http.log 2>&1 &
+          node <<'JS'
+          const {chromium}=require('playwright');
+          const assert=require('node:assert/strict');
+          const fs=require('node:fs');
+          (async()=>{
+            const browser=await chromium.launch();
+            try {
+              const page=await browser.newPage();
+              await page.goto('http://127.0.0.1:8765/',{waitUntil:'load'});
+              await page.locator('#splash').waitFor({state:'hidden',timeout:10000}).catch(()=>{});
+              const click=async s=>page.locator(s).click();
+              const fill=async (id,v)=>page.locator('#'+id).fill(String(v));
+              const text=async s=>(await page.locator(s).innerText()).trim();
+              const generate=async()=>click('button[onclick="generateReport()"]');
+              const status=async expected=>assert.equal(await text('#reportStatus h2'),expected);
+              await click('button[onclick="showPage(\'report\')"]');
+              await fill('tag','DEMO TEST ONLY'); await fill('tol','0.05');
+              await page.locator('#tolUnit').selectOption('ma');
+              await generate(); await status('NOT TESTED');
+              await fill('af0',4); await fill('af50',12);await generate();await status('INCOMPLETE');
+              const ps=[0,25,50,75,100];
+              for(const p of ps)await fill('af'+p,4+p*.16);
+              await generate();await status('ONE SET TESTED');
+              for(const p of ps)await fill('al'+p,4+p*.16);
+              await generate();await status('PASS');
+              await fill('af50',12.05);await generate();await status('PASS');
+              await fill('af50',12.0501);await generate();await status('FAIL');
+              await fill('af50',12.03);await page.locator('#tolUnit').selectOption('percent');await generate();await status('FAIL');
+              await page.locator('#tolUnit').selectOption('ma');await generate();await status('PASS');
+              await page.locator('#tolUnit').selectOption('');await generate();await status('INVALID');
+              await page.locator('#tolUnit').selectOption('ma');await fill('af50',12);
+              await page.locator('#reportMode').selectOption('Full QA Package');await generate();await status('PASS');
+              await page.locator('#qa2Done').check();await fill('qa2Comment','SYNTHETIC QA NOTE');await page.locator('#qa11Done').check();
+              await fill('af50',12.20);await click('button[onclick="printProfessionalReport()"] >> nth=0');
+              const preview=await text('#printEngine');
+              assert.match(preview,/Overall Status\s+FAIL/);assert.match(preview,/12\.20/);assert.match(preview,/SYNTHETIC QA NOTE/);
+              assert.equal(await page.locator('#reportOut #qa2Done').isChecked(),true);
+              assert.equal(await page.locator('#reportOut #qa11Done').isChecked(),false);
+              await page.pdf({path:'/tmp/yit-demo-report.pdf',format:'A4',printBackground:true});assert.ok(fs.statSync('/tmp/yit-demo-report.pdf').size>1000);
+              await click('#printEngine button[onclick="exitPrintEngine()"]');
+              await fill('company','DEMO COMPANY A');await fill('plant','DEMO PLANT A');await fill('workOrder','DEMO WO A');await fill('manufacturer','DEMO MFG A');
+              page.on('dialog',d=>d.accept());
+              await click('button[onclick="saveReport()"]');
+              await fill('company','DEMO COMPANY B');await fill('tag','DEMO TAG B');
+              await page.locator('#savedReports button').first().click();
+              assert.equal(await page.locator('#company').inputValue(),'DEMO COMPANY A');assert.equal(await page.locator('#tag').inputValue(),'DEMO TEST ONLY');
+              await page.locator('#reportMode').selectOption('Installation / Maintenance Checklist');await generate();assert.match(await text('#reportStatus'),/calibration not evaluated/);
+              await click('#report button[onclick="home()"]');
+              await click('button[onclick="showPage(\'rtd\')"]');await fill('rtdOhms',100);await click('button[onclick="calcRTDTemp()"]');assert.match(await text('#rtdTempOut'),/0 °C \/ 32 °F/);
+              await click('#rtd button[onclick="home()"]');await click('button[onclick="showPage(\'ma\')"]');await click('button[onclick="maToEU()"]');assert.match(await text('#maOut'),/50/);
+              await click('#ma button[onclick="home()"]');await click('button[onclick="showPage(\'valve\')"]');await click('button[onclick="valveReport()"]');assert.match(await text('#vStatus'),/NOT TESTED/);
+              console.log('Browser assertions passed, PDF rendered.');
+            } finally {await browser.close();}
+          })().catch(e=>{console.error(e);process.exit(1)});
+          JS
+          if command -v pdftotext >/dev/null; then
+            pdftotext -layout /tmp/yit-demo-report.pdf /tmp/yit-demo-report.txt
+            grep -q FAIL /tmp/yit-demo-report.txt
+            grep -q 'SYNTHETIC QA NOTE' /tmp/yit-demo-report.txt
+          fi
