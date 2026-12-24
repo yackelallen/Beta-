@@ -52,7 +52,7 @@ jobs:
               await page.locator('#tolUnit').selectOption('ma');await fill('af50',12);
               await page.locator('#reportMode').selectOption('Full QA Package');await generate();await status('PASS');
               await page.locator('#qa2Done').check();await fill('qa2Comment','SYNTHETIC QA NOTE');await page.locator('#qa11Done').check();
-              await fill('af50',12.20);await click('button[onclick="printProfessionalReport()"] >> nth=0');
+              await fill('af50','12.20');await click('button[onclick="printProfessionalReport()"] >> nth=0');
               const preview=await text('#printEngine');
               assert.match(preview,/Overall Status\s+FAIL/);assert.match(preview,/12\.20/);assert.match(preview,/SYNTHETIC QA NOTE/);
               assert.equal(await page.locator('#reportOut #qa2Done').isChecked(),true);
