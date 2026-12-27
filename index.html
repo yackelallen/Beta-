@@ -995,7 +995,7 @@ body.printMode #printEngine{
 <button class="btn blue" onclick="home()">← Home</button>
 <h2>Calibration Report</h2>
 <select id="reportMode"><option>Calibration Only</option><option>Installation / Maintenance Checklist</option><option>Full QA Package</option></select>
-<input id="workOrder" placeholder="Work Order / Report Number">
+<input id="workOrder" placeholder="Company Work Order">
 <input id="company" placeholder="Company Name">
 <input id="plant" placeholder="Plant / Facility">
 <input id="tag" placeholder="Tag Number">
@@ -1264,14 +1264,8 @@ function collect(){var d={id:Date.now().toString(),savedAt:new Date().toLocaleSt
 
 function reportNumberValue(){
  var existing=document.getElementById('workOrder') ? document.getElementById('workOrder').value : '';
- if(existing && existing.trim()!==''){return existing;}
- var d=new Date();
- var y=d.getFullYear();
- var m=String(d.getMonth()+1).padStart(2,'0');
- var day=String(d.getDate()).padStart(2,'0');
- return 'YIT-'+y+m+day+'-'+String(d.getHours()).padStart(2,'0')+String(d.getMinutes()).padStart(2,'0');
+ return existing && existing.trim()!=='' ? valveEscape(existing) : 'Not entered';
 }
-
 
 function safeOptionalValue(fieldId, checkId){
  var check=document.getElementById(checkId);
@@ -1316,7 +1310,7 @@ function buildQAChecklist(d){
  html+='<div class="qaHeaderBox">';
  html+='<h3 style="margin-top:0;color:#93c5fd;">Instrument QA / Maintenance Checklist</h3>';
  html+='<div class="qaMiniGrid">';
- html+='<div class="qaMiniItem"><b>Report / WO:</b><br>'+reportNumberValue()+'</div>';
+ html+='<div class="qaMiniItem"><b>Work Order:</b><br>'+reportNumberValue()+'</div>';
  html+='<div class="qaMiniItem"><b>Tag:</b><br>'+(d.tag||'-')+'</div>';
  html+='<div class="qaMiniItem"><b>Range:</b><br>'+d.lrv+' to '+d.urv+' '+d.units+'</div>';
  html+='<div class="qaMiniItem"><b>Technician:</b><br>'+(d.tech||'-')+'</div>';
@@ -1443,7 +1437,7 @@ function generateReport(){
   htmlReport+='<div class="reportCard">';
   htmlReport+='<div class="reportHeader"><div class="reportBrandHeader"><img src="icon-512-BETA.png" class="reportBrandLogo" alt="YIT Logo"><div><div class="reportBrandName">YACKEL<br>INSTRUMENT TOOLKIT</div><div class="reportBrandSub">Built by Instrument Techs</div></div></div><div style="text-align:right;color:white;"><div class="reportTitle">Professional Calibration Report</div><div><b>Version '+(YIT_LATEST_VERSION||'current')+'</b></div><div>'+new Date().toLocaleString()+'</div></div></div>';
   htmlReport+='<div class="reportGrid">';
-  htmlReport+='<div class="reportItem"><div class="reportLabel">Report Number</div><div class="reportValue">'+reportNumberValue()+'</div></div>';
+  htmlReport+='<div class="reportItem"><div class="reportLabel">Work Order</div><div class="reportValue">'+reportNumberValue()+'</div></div>';
   htmlReport+='<div class="reportItem"><div class="reportLabel">Company</div><div class="reportValue">'+(val('company') || '-')+'</div></div>';
   htmlReport+='<div class="reportItem"><div class="reportLabel">Plant / Facility</div><div class="reportValue">'+(val('plant') || '-')+'</div></div>';
   htmlReport+='<div class="reportItem"><div class="reportLabel">Technician</div><div class="reportValue">'+(d.tech || '-')+'</div></div>';
@@ -1478,25 +1472,47 @@ function generateReport(){
  lastReportQASignature=signature;
 }
 
-function getSaved(){try{return JSON.parse(localStorage.getItem('yit_beta_reports_v1')||'[]');}catch(e){return [];}}
-function setSaved(x){localStorage.setItem('yit_beta_reports_v1',JSON.stringify(x));}
-function saveReport(){var d=collect();var list=getSaved();list.unshift(d);setSaved(list);renderSaved();alert('Saved locally.');}
-
+function getSaved(){
+ try{
+  var raw=localStorage.getItem('yit_beta_reports_v1');
+  if(raw===null)return [];
+  var list=JSON.parse(raw);
+  return Array.isArray(list)&&list.every(function(r){return r!==null&&typeof r==='object'&&!Array.isArray(r);})?list:null;
+ }catch(e){return null;}
+}
+function setSaved(x){
+ try{localStorage.setItem('yit_beta_reports_v1',JSON.stringify(x));return true;}
+ catch(e){return false;}
+}
+function warnUnreadableReports(){
+ alert('Saved reports could not be read. Nothing was changed. You can still print your current report.');
+ renderSaved();
+}
+function saveReport(){
+ var list=getSaved();
+ if(list===null){warnUnreadableReports();return;}
+ var d=collect();
+ list.unshift(d);
+ if(!setSaved(list)){alert('Report was not saved. Existing saved reports were not replaced. You can still print your current report.');return;}
+ renderSaved();alert('Saved locally.');
+}
 function deleteSavedReport(index){
  var list=getSaved();
+ if(list===null){warnUnreadableReports();return;}
+ if(!Number.isInteger(index)||index<0||index>=list.length)return;
  var report=list[index];
  var name='this saved report';
  if(report && report.tag){name='report for '+report.tag;}
  if(confirm('Are you sure you want to delete '+name+'?')){
   list.splice(index,1);
-  setSaved(list);
+  if(!setSaved(list)){alert('Report was not deleted.');return;}
   renderSaved();
  }
 }
-
-function renderSaved(){var list=getSaved();var box=document.getElementById('savedReports');if(list.length===0){box.innerHTML='<p>No reports saved in this beta workspace. Previously saved shared reports are not imported or changed.</p>';return;}var h='';for(var i=0;i<list.length;i++){var r=list[i];h+='<div class="saved"><b>'+(r.tag||'No Tag')+'</b><br>'+r.inst+'<br>'+r.savedAt+'<br><button class="btn blue" onclick="loadSaved(\''+r.id+'\')">Load</button><button class="deleteBtn" onclick="deleteSavedReport('+i+')">Delete</button></div>';}box.innerHTML=h;}
+function renderSaved(){var list=getSaved();var box=document.getElementById('savedReports');if(list===null){box.textContent='Saved reports could not be read. Existing data has been left untouched. Print the current report if needed.';return;}if(list.length===0){box.innerHTML='<p>No reports saved in this beta workspace. Previously saved shared reports are not imported or changed.</p>';return;}var h='';for(var i=0;i<list.length;i++){var r=list[i];h+='<div class="saved"><b>'+(r.tag||'No Tag')+'</b><br>'+r.inst+'<br>'+r.savedAt+'<br><button class="btn blue" onclick="loadSaved(\''+r.id+'\')">Load</button><button class="deleteBtn" onclick="deleteSavedReport('+i+')">Delete</button></div>';}box.innerHTML=h;}
 function loadSaved(id){
  var list=getSaved();
+ if(list===null){warnUnreadableReports();return;}
  for(var i=0;i<list.length;i++){
   if(list[i].id!==id)continue;
   var r=list[i];
