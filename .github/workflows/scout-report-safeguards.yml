@@ -135,14 +135,21 @@ jobs:
             } finally {await browser.close();}
           })().catch(e=>{console.error(e);process.exit(1)});
           JS
-          command -v pdftotext >/dev/null
+          set -x
+          if ! command -v pdftotext >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y poppler-utils
+          fi
           if command -v pdftotext >/dev/null; then
             pdftotext -layout /tmp/yit-demo-report.pdf /tmp/yit-demo-report.txt
+            cat /tmp/yit-demo-report.txt
             grep -q FAIL /tmp/yit-demo-report.txt
             grep -q 'SYNTHETIC QA NOTE' /tmp/yit-demo-report.txt
             pdftotext -layout /tmp/yit-manual-wo.pdf /tmp/yit-manual-wo.txt
+            cat /tmp/yit-manual-wo.txt
             grep -q '00073-A' /tmp/yit-manual-wo.txt
             pdftotext -layout /tmp/yit-blank-wo.pdf /tmp/yit-blank-wo.txt
+            cat /tmp/yit-blank-wo.txt
             grep -q 'Not entered' /tmp/yit-blank-wo.txt
             ! grep -Eq 'YIT-[0-9]{8}-[0-9]{4}' /tmp/yit-blank-wo.txt
           fi
